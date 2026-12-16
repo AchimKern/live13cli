@@ -336,7 +336,7 @@ class CapsTest(unittest.TestCase):
 
 class PingTest(unittest.TestCase):
     def test_version_and_reload_flag(self):
-        self.assertEqual(handlers.VERSION, "0.7.0")
+        self.assertEqual(handlers.VERSION, "0.8.0")
         surface = FakeSurface(world())
         r = run(surface.song(), {"cmd": "ping"}, surface)
         self.assertIs(r["result"]["reload"], False)

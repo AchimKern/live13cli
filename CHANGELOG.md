@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 (2026-12-16)
+
+`check-device` finds Push bank slots that stay empty. The Remote Script changed only its version number: after installing, run `live13cli reload` or restart Live. Tested on the current Live 13 beta with Python 3.14.5. Each item has a test that fails on 0.7.0, named in brackets.
+
+Added:
+
+- `check-device` names each saved bank slot whose parameter has the Parameter Visibility Stored Only or Hidden, in the push banks step and as `empty_slots` in the report. Push shows nothing in such a slot. Parameters inside a `bpatcher` are read with their overrides. The step still passes. [`TestSavedBanksReportsSlotsPushLeavesEmpty`]
+
+Fixed:
+
+- `check-device` reads the saved banks of every frozen device. When the size written in the file's header held the byte 0x7b, the step failed with "cannot read the saved banks". [`TestSavedBanksReadsAFrozenDeviceWhoseSizeHoldsABrace`]
+- `check-device` leaves no extra track behind. An instrument tried on an audio track first (an item from your own folders without `--kind`) makes Live add a MIDI track of its own, and that track stayed in the set. [`TestCheckDeviceRemovesTheTrackLiveMadeForTheInstrument`]
+
+Documentation:
+
+- `restart` relaunches Live too soon for Live's own updater: to install a downloaded update, quit Live and wait.
+
 ## 0.7.0 (2026-12-09)
 
 Restart Live after installing: the Remote Script's `__init__.py` changed. Tested on Live 13.0.0 (beta) with Python 3.14.5.

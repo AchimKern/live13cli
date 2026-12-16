@@ -102,7 +102,7 @@ func send(sock string, req map[string]any) (map[string]any, error) {
 }
 
 // version is the release of the CLI and the Remote Script (handlers.py VERSION).
-const version = "0.7.0"
+const version = "0.8.0"
 
 // readOnly commands change nothing in Live, so a dropped connection can be retried.
 var readOnly = map[string]bool{"ping": true, "get": true, "children": true, "info": true, "survey": true, "browse": true, "search": true}

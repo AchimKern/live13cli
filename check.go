@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -316,6 +317,7 @@ func runCheckDevice(argv []string, stdout, stderr io.Writer) int {
 		trackID = idOf(t)
 		setTrack(trackID)
 		lc.set(fmt.Sprintf("id %d", trackID), "name", "check-device")
+		before := trackIDs(lc)
 		var loaded map[string]any
 		ok := step("load ("+k+" track)", func() (string, error) {
 			r, err := lc.do(map[string]any{"cmd": "load", "key": newKey(), "timeout": 90.0,
@@ -342,6 +344,7 @@ func runCheckDevice(argv []string, stdout, stderr io.Writer) int {
 			rep.Steps = rep.Steps[:len(rep.Steps)-1]
 		}
 		removeTestTrack(lc, trackID, &rep, setTrack)
+		removeStrayTracks(lc, before, &rep)
 	}
 	if isInterrupted() {
 		return abort()
@@ -379,7 +382,7 @@ func runCheckDevice(argv []string, stdout, stderr io.Writer) int {
 		// run time (live.banks), so the saved ones are read from the file itself.
 		s := checkStep{Name: "push banks (saved banks rule)"}
 		if file := fileFromURI(itemURI); file != "" {
-			saved, err := savedBanks(file)
+			saved, empty, err := savedBanks(file)
 			banks["file"] = file
 			if err != nil {
 				s.Note = "cannot read the saved banks: " + err.Error()
@@ -388,6 +391,10 @@ func runCheckDevice(argv []string, stdout, stderr io.Writer) int {
 				banks["saved_names"] = saved
 				s.Ok = len(saved) > 0
 				s.Note = fmt.Sprintf("%d bank(s) saved in the device", len(saved))
+				if len(empty) > 0 {
+					banks["empty_slots"] = empty
+					s.Note += "; these slots stay empty on Push, because their parameter visibility is Stored Only or Hidden: " + strings.Join(empty, ", ")
+				}
 				if len(saved) == 0 {
 					s.Note = "no Push banks saved in the device (a released device should save them)"
 					if c, _ := banks["live_count"].(float64); c > 0 {
@@ -556,6 +563,46 @@ func removeTestTrack(lc liveClient, trackID int, rep *checkReport, setTrack func
 		Note: fmt.Sprintf("track id %d (check-device) is still in the set: %v", trackID, err)})
 }
 
+func trackIDs(lc liveClient) []int {
+	v, _ := lc.get("live_set", "tracks")
+	l, _ := v.([]any)
+	ids := make([]int, len(l))
+	for i, t := range l {
+		ids[i] = idOf(t)
+	}
+	return ids
+}
+
+// removeStrayTracks deletes the track Live made by itself during a failed load: an instrument sent to an
+// audio track gets its own MIDI track, named after the device ("2-Echo"). Only a track that was not there
+// before, holds that one device and carries its name is deleted.
+func removeStrayTracks(lc liveClient, before []int, rep *checkReport) {
+	if len(before) == 0 {
+		return // the track list could not be read: nothing can be told apart
+	}
+	for _, id := range trackIDs(lc) {
+		if slices.Contains(before, id) {
+			continue
+		}
+		v, _ := lc.get(fmt.Sprintf("id %d", id), "devices")
+		devs, _ := v.([]any)
+		if len(devs) != 1 {
+			continue
+		}
+		dn, _ := lc.get(fmt.Sprintf("id %d", idOf(devs[0])), "name")
+		tn, _ := lc.get(fmt.Sprintf("id %d", id), "name")
+		dev, _ := dn.(string)
+		track, _ := tn.(string)
+		if dev == "" || track != dev && !strings.HasSuffix(track, "-"+dev) {
+			continue
+		}
+		if err := lc.deleteChecked("live_set", "delete_track", trackIndex(lc, id), id); err != nil {
+			rep.Steps = append(rep.Steps, checkStep{Name: "remove the track Live made", Ok: false,
+				Note: fmt.Sprintf("track id %d (%s) is still in the set: %v", id, track, err)})
+		}
+	}
+}
+
 func finishCheck(rep checkReport, stdout io.Writer) int {
 	rep.Pass = len(rep.Steps) > 0
 	for _, s := range rep.Steps {
@@ -597,54 +644,71 @@ func fileFromURI(uri string) string {
 }
 
 // savedBanks reads the Push banks saved in an .amxd: patcher.parameters.parameterbanks.
-// A bank whose eight slots are all "-" is Max's empty placeholder and does not count.
-func savedBanks(file string) ([]string, error) {
+// Max's placeholder bank (no parameter in it) is not one. The second list names the slots
+// that stay empty on Push: their parameter's visibility is Stored Only or Hidden.
+func savedBanks(file string) ([]string, []string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The patcher JSON follows the "ptch" chunk header (tag + 4-byte length); a '{' byte
 	// in an earlier binary header must not be taken for it. Files without one: first '{'.
 	i := -1
 	if p := bytes.Index(b, []byte("ptch")); p >= 0 && p+8 <= len(b) {
-		if j := bytes.IndexByte(b[p+8:], '{'); j >= 0 {
-			i = p + 8 + j
+		p += 8
+		if bytes.HasPrefix(b[p:], []byte("mx@c")) && p+16 <= len(b) {
+			p += 16 // a frozen device: its size field can hold a '{' byte too
+		}
+		if j := bytes.IndexByte(b[p:], '{'); j >= 0 {
+			i = p + j
 		}
 	}
 	if i < 0 {
 		i = bytes.IndexByte(b, '{')
 	}
 	if i < 0 {
-		return nil, fmt.Errorf("no patcher JSON in the file")
+		return nil, nil, fmt.Errorf("no patcher JSON in the file")
+	}
+	var root struct {
+		Patcher json.RawMessage `json:"patcher"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(b[i:])).Decode(&root); err != nil {
+		return nil, nil, err
 	}
 	var d struct {
-		Patcher struct {
-			Parameters struct {
-				Banks map[string]struct {
-					Index      int      `json:"index"`
-					Name       string   `json:"name"`
-					Parameters []string `json:"parameters"`
-				} `json:"parameterbanks"`
-			} `json:"parameters"`
-		} `json:"patcher"`
+		Parameters struct {
+			Banks map[string]struct {
+				Index      int      `json:"index"`
+				Name       string   `json:"name"`
+				Parameters []string `json:"parameters"`
+			} `json:"parameterbanks"`
+		} `json:"parameters"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(b[i:])).Decode(&d); err != nil {
-		return nil, err
+	if len(root.Patcher) > 0 {
+		if err := json.Unmarshal(root.Patcher, &d); err != nil {
+			return nil, nil, err
+		}
 	}
+	offPush := paramsOffPush(root.Patcher)
 	type bank struct {
-		i    int
-		name string
+		i     int
+		name  string
+		empty []string
 	}
 	var got []bank
-	for _, bk := range d.Patcher.Parameters.Banks {
+	for _, bk := range d.Parameters.Banks {
 		used := false
+		g := bank{i: bk.Index, name: bk.Name}
 		for _, p := range bk.Parameters {
 			if p != "-" && p != "" {
 				used = true
 			}
+			if offPush[p] {
+				g.empty = append(g.empty, bk.Name+": "+p)
+			}
 		}
 		if used {
-			got = append(got, bank{bk.Index, bk.Name})
+			got = append(got, g)
 		}
 	}
 	for a := 1; a < len(got); a++ {
@@ -653,8 +717,72 @@ func savedBanks(file string) ([]string, error) {
 		}
 	}
 	names := make([]string, len(got))
+	var empty []string
 	for k, g := range got {
 		names[k] = g.name
+		empty = append(empty, g.empty...)
 	}
-	return names, nil
+	return names, empty, nil
+}
+
+type savedParam struct {
+	Name      any `json:"parameter_longname"`
+	Invisible any `json:"parameter_invisible"`
+}
+
+type savedPatcher struct {
+	Boxes []struct {
+		Box struct {
+			ID      string        `json:"id"`
+			Patcher *savedPatcher `json:"patcher"`
+			Saved   struct {
+				Valueof savedParam `json:"valueof"`
+			} `json:"saved_attribute_attributes"`
+		} `json:"box"`
+	} `json:"boxes"`
+	Parameters struct {
+		Overrides map[string]savedParam `json:"parameter_overrides"`
+	} `json:"parameters"`
+}
+
+// paramsOffPush returns the long names of the parameters saved as Stored Only (1) or Hidden (2).
+// A field of an unexpected type is skipped: the check only adds a note.
+func paramsOffPush(patcher json.RawMessage) map[string]bool {
+	var p savedPatcher
+	if err := json.Unmarshal(patcher, &p); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if !errors.As(err, &typeErr) {
+			return nil
+		}
+	}
+	params := map[string]savedParam{}
+	var walk func(p *savedPatcher, prefix string)
+	walk = func(p *savedPatcher, prefix string) {
+		for _, b := range p.Boxes {
+			if b.Box.Saved.Valueof.Name != nil {
+				params[prefix+b.Box.ID] = b.Box.Saved.Valueof
+			}
+			if b.Box.Patcher != nil {
+				walk(b.Box.Patcher, prefix+b.Box.ID+"::")
+			}
+		}
+	}
+	walk(&p, "")
+	for id, o := range p.Parameters.Overrides {
+		sp := params[id]
+		if o.Name != nil {
+			sp.Name = o.Name
+		}
+		if o.Invisible != nil {
+			sp.Invisible = o.Invisible
+		}
+		params[id] = sp
+	}
+	off := map[string]bool{}
+	for _, sp := range params {
+		if name, ok := sp.Name.(string); ok && (sp.Invisible == 1.0 || sp.Invisible == 2.0) {
+			off[name] = true
+		}
+	}
+	return off
 }

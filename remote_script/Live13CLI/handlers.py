@@ -11,7 +11,7 @@ import warnings
 
 import Live
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 # Properties Live 13 marks deprecated (each read logs a DeprecationWarning as an

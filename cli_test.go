@@ -408,10 +408,10 @@ func TestSavedBanksFromAmxd(t *testing.T) {
 	full := `{"1":{"index":1,"name":"Env","parameters":["a","-","-","-","-","-","-","-"]},` +
 		`"0":{"index":0,"name":"Osc","parameters":["b","c","-","-","-","-","-","-"]}}`
 	fe, ff := write("Empty.amxd", empty), write("Full.amxd", full)
-	if got, err := savedBanks(fe); err != nil || len(got) != 0 {
+	if got, _, err := savedBanks(fe); err != nil || len(got) != 0 {
 		t.Fatalf("placeholder bank counted: %v %v", got, err)
 	}
-	if got, err := savedBanks(ff); err != nil || !reflect.DeepEqual(got, []string{"Osc", "Env"}) {
+	if got, _, err := savedBanks(ff); err != nil || !reflect.DeepEqual(got, []string{"Osc", "Env"}) {
 		t.Fatalf("saved banks: %v %v", got, err)
 	}
 	uri := "userfolder:" + dir + "#My%20Dev:Full.amxd"

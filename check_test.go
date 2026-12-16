@@ -293,7 +293,7 @@ func TestUnsafeFlag(t *testing.T) {
 func TestVersion(t *testing.T) {
 	var out, errb bytes.Buffer
 	run([]string{"version"}, &out, &errb)
-	if strings.TrimSpace(out.String()) != "live13cli 0.7.0" {
+	if strings.TrimSpace(out.String()) != "live13cli 0.8.0" {
 		t.Errorf("version: %q", out.String())
 	}
 }
@@ -543,7 +543,7 @@ func TestSavedBanksSkipsABraceInTheHeader(t *testing.T) {
 	body := "ampf\x04\x00\x00\x00aaaameta\x04\x00\x00\x00{\x00\x00\x00ptch\x60\x00\x00\x00" +
 		`{"patcher":{"parameters":{"parameterbanks":{"0":{"index":0,"name":"Main","parameters":["gain","-","-","-","-","-","-","-"]}}}}}`
 	os.WriteFile(f, []byte(body), 0o600)
-	got, err := savedBanks(f)
+	got, _, err := savedBanks(f)
 	if err != nil || len(got) != 1 || got[0] != "Main" {
 		t.Errorf("savedBanks = %v, %v", got, err)
 	}
@@ -617,5 +617,107 @@ func TestCheckDeviceBatchesParameterReads(t *testing.T) {
 	}
 	if !strings.Contains(out, fmt.Sprintf("%d of %d parameters swept", params/2, params)) {
 		t.Errorf("report:\n%s", out)
+	}
+}
+
+// A saved bank slot whose parameter is Stored Only (1) or Hidden (2) stays empty on Push.
+// Visible (3), Visible (Not Stored) (4), the default, an unknown name and "-" are not reported.
+// A bpatcher's parameter_overrides win over the box inside it.
+func TestSavedBanksReportsSlotsPushLeavesEmpty(t *testing.T) {
+	box := func(id, name, visibility string) string {
+		return `{"box":{"id":"` + id + `","saved_attribute_attributes":{"valueof":{"parameter_longname":"` + name + `"` + visibility + `}}}}`
+	}
+	f := filepath.Join(t.TempDir(), "Vis.amxd")
+	body := "ampf\x04\x00\x00\x00aaaaptch\x00\x00\x00\x00" + `{"patcher":{"boxes":[` +
+		box("obj-1", "Auto", "") + `,` + box("obj-2", "Stored", `,"parameter_invisible":1`) + `,` +
+		box("obj-3", "Seen", `,"parameter_invisible":3`) + `,` + box("obj-4", "SeenNot", `,"parameter_invisible":4`) + `,` +
+		`{"box":{"id":"obj-5","patcher":{"boxes":[` + box("obj-1", "Hidden", `,"parameter_invisible":2`) + `,` +
+		box("obj-2", "live.dial", `,"parameter_invisible":1`) + `,` + box("obj-3", "live.dial[1]", "") + `]}}}],` +
+		`"parameters":{"parameter_overrides":{` +
+		`"obj-5::obj-2":{"parameter_longname":"Shown","parameter_invisible":0},` +
+		`"obj-5::obj-3":{"parameter_longname":"Put away","parameter_invisible":1}},` +
+		`"parameterbanks":{` +
+		`"1":{"index":1,"name":"Two","parameters":["Hidden","Put away","-","-","-","-","-","-"]},` +
+		`"0":{"index":0,"name":"One","parameters":["Auto","Stored","Seen","SeenNot","Shown","Gone","-",""]}}}}}`
+	os.WriteFile(f, []byte(body), 0o600)
+	names, empty, err := savedBanks(f)
+	if err != nil || !reflect.DeepEqual(names, []string{"One", "Two"}) {
+		t.Fatalf("names %v, %v", names, err)
+	}
+	if want := []string{"One: Stored", "Two: Hidden", "Two: Put away"}; !reflect.DeepEqual(empty, want) {
+		t.Errorf("empty slots %v, want %v", empty, want)
+	}
+}
+
+// A frozen .amxd has a 16-byte mx@c header after the ptch one, and its size can hold a 0x7b byte.
+func TestSavedBanksReadsAFrozenDeviceWhoseSizeHoldsABrace(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "Frozen.amxd")
+	body := "ampf\x04\x00\x00\x00aaaameta\x04\x00\x00\x00\x07\x00\x00\x00ptch\x97S$\x00mx@c\x00\x00\x00\x10\x00\x00\x00\x00\x00$H{" +
+		`{"patcher":{"parameters":{"parameterbanks":{"0":{"index":0,"name":"Main","parameters":["gain"]}}}}}`
+	os.WriteFile(f, []byte(body), 0o600)
+	got, _, err := savedBanks(f)
+	if err != nil || len(got) != 1 || got[0] != "Main" {
+		t.Errorf("savedBanks = %v, %v", got, err)
+	}
+}
+
+// Live answers an instrument loaded on an audio track by making its own MIDI track for it, named after the
+// device. The failed first attempt must remove that track too, and no other track that appeared meanwhile.
+func TestCheckDeviceRemovesTheTrackLiveMadeForTheInstrument(t *testing.T) {
+	var s scriptedLive
+	const null = `{"ok":true,"result":null}`
+	loads := 0
+	names := map[any]string{"id 10": "check-device", "id 11": "check-device", "id 12": "2-Echo", "id 13": "Vocals", "id 19": "Echo", "id 20": "Echo"}
+	sock := s.start(t, func(req map[string]any) string {
+		a, _ := req["args"].(map[string]any)
+		switch req["cmd"] {
+		case "load":
+			loads++
+			if loads == 1 {
+				return `{"ok":true,"result":{"loaded":null,"note":"no new device on the track"}}`
+			}
+			return `{"ok":true,"result":{"loaded":{"id":20,"name":"Echo","type":"PluginDevice.PluginDevice"},"item_uri":"query:x"}}`
+		case "get":
+			switch {
+			case a["path"] == "live_set" && a["prop"] == "tracks" && loads == 0:
+				return `{"ok":true,"result":[{"id":3},{"id":10}]}`
+			case a["path"] == "live_set" && a["prop"] == "tracks":
+				return `{"ok":true,"result":[{"id":3},{"id":10},{"id":12},{"id":13},{"id":11}]}`
+			case a["prop"] == "name" && names[a["path"]] != "":
+				return `{"ok":true,"result":"` + names[a["path"]] + `"}`
+			case a["path"] == "id 12" && a["prop"] == "devices":
+				return `{"ok":true,"result":[{"id":19}]}`
+			case a["path"] == "id 11" && a["prop"] == "devices":
+				return `{"ok":true,"result":[{"id":20}]}`
+			case a["prop"] == "devices" || a["prop"] == "parameters":
+				return `{"ok":true,"result":[]}`
+			}
+		case "call":
+			switch a["fn"] {
+			case "create_audio_track":
+				return `{"ok":true,"result":{"id":10}}`
+			case "create_midi_track":
+				return `{"ok":true,"result":{"id":11}}`
+			}
+		}
+		return null
+	})
+	logf := filepath.Join(t.TempDir(), "Log.txt")
+	os.WriteFile(logf, nil, 0o600)
+	t.Setenv("LIVE13CLI_LOG", logf)
+	t.Setenv("LIVE13CLI_SOCK", sock)
+	var out, errb bytes.Buffer
+	if code := run([]string{"check-device", "Places/Echo", "--play", "0", "--settle", "0"}, &out, &errb); code != exitOK {
+		t.Fatalf("exit %d\n%s\n%s", code, out.String(), errb.String())
+	}
+	var deleted []string
+	for _, c := range s.calls("delete_track") {
+		exp, _ := c["expect"].(map[string]any)
+		for id := range exp {
+			deleted = append(deleted, id)
+		}
+	}
+	if want := []string{"id 10", "id 12", "id 11"}; !reflect.DeepEqual(deleted, want) {
+		t.Errorf("deleted %v, want %v", deleted, want)
 	}
 }

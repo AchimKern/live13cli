@@ -94,7 +94,7 @@ If `ping` answers `no Live13CLI socket`, Live is not running or the Control Surf
 | `batch '<steps>' [--continue]` | Several requests in one round trip (`-` reads stdin). Stops at the first error unless `--continue`. At most 1,000 steps |
 | `survey` | Every public class and member of Live's internal `Live` module, as your Live reports it |
 | `reload` | Re-import `handlers.py` without restarting Live. Off by default; see [Security](#security) |
-| `restart [--discard] [--force]` | Quit Live and relaunch it, then wait for the script. Refused (exit 2) while another client has a watch open (`--force` skips that), and when the set has unsaved changes: the quit is cancelled unless `--discard` answers Don't Save. Never force-quits; exit 1 if Live does not quit within 60 s |
+| `restart [--discard] [--force]` | Quit Live and relaunch it, then wait for the script. Refused (exit 2) while another client has a watch open (`--force` skips that), and when the set has unsaved changes: the quit is cancelled unless `--discard` answers Don't Save. Never force-quits; exit 1 if Live does not quit within 60 s. To install an update Live has downloaded, quit Live yourself and wait for its updater: `restart` relaunches Live too soon for it |
 | `raw '<json>'` | Send one request as is |
 
 Common flag: `--timeout SECONDS` (default 10).
@@ -175,7 +175,7 @@ live13cli log since N         # new errors, warnings, Max and MxDCore lines; exi
 |---|---|
 | load | The item is loaded onto the new track (Max devices: up to 90 s) |
 | select | The track and the device are selected, which is what Push's device view follows |
-| push banks | Max devices only: the Push parameter banks saved inside the `.amxd` are counted; none fails |
+| push banks | Max devices only: the Push parameter banks saved inside the `.amxd` are counted; none fails. A slot that stays empty on Push is named |
 | play | Transport on. On a MIDI track a 4-beat clip of 6 notes is fired. `--play S` sets the length (default 4) |
 | parameters | Every enabled parameter goes to its minimum, its maximum and back, while playing |
 | stop | Clips and transport are stopped |
@@ -183,7 +183,7 @@ live13cli log since N         # new errors, warnings, Max and MxDCore lines; exi
 
 After each step it waits `--settle S` (default 1.5) and collects the new problem lines from Live's `Log.txt`: errors, warnings, "Message from Max", MxDCore, Python errors and exceptions. Stack-trace lines are folded into a count. A step fails on any such line, whichever device wrote it. PASS exits 0; FAIL exits 3.
 
-The banks step reads the `.amxd` file itself when the browser item is a file, because a device can also set banks at run time. Live's run-time banks are reported beside the saved ones.
+The banks step reads the `.amxd` file itself when the browser item is a file, because a device can also set banks at run time. Live's run-time banks are reported beside the saved ones. It also names each saved slot whose parameter has the Parameter Visibility Stored Only or Hidden: Push shows nothing there. Use Visible for a control that belongs on Push but not in automation. This note does not fail the step.
 
 `check-device` cannot cover Push's own views, opening the device in Max's editor, or Info View text; the report says so. Ctrl-C restores the main volume and removes the test track.
 
