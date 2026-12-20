@@ -69,16 +69,23 @@ func TestAWrongKeyIsReportedAsLiveRefusing(t *testing.T) {
 func TestReadKeyFileAcceptsOnlyTheScriptsFormat(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
-		"other host": "10.0.0.2:9874\nk\n",
-		"no key":     "127.0.0.1:9874\n",
-		"extra":      "127.0.0.1:9874\nk\nmore\n",
-		"plain":      "x",
+		"no port":  "push.local\nk\n",
+		"bad port": "push.local:http\nk\n",
+		"no host":  ":9874\nk\n",
+		"no key":   "127.0.0.1:9874\n",
+		"extra":    "127.0.0.1:9874\nk\nmore\n",
+		"plain":    "x",
 	} {
 		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_"))
 		os.WriteFile(p, []byte(body), 0o600)
 		if _, _, ok := readKeyFile(p); ok {
 			t.Errorf("%s: read as a key file", name)
 		}
+	}
+	push := filepath.Join(dir, "push-key")
+	os.WriteFile(push, []byte("push.local:47013\nk\n"), 0o600)
+	if addr, auth, ok := readKeyFile(push); !ok || addr != "push.local:47013" || auth != "k" {
+		t.Errorf("the Push's key file was not read: %q %q %v", addr, auth, ok)
 	}
 	if _, _, ok := readKeyFile(filepath.Join(dir, "missing")); ok {
 		t.Errorf("a missing file was read as a key file")

@@ -11,7 +11,7 @@ from unittest import mock
 import support  # first: puts the Live stand-ins on sys.path
 import Live
 import Live13CLI as T
-from Live13CLI.tcp_listener import TcpListener
+from Live13CLI.tcp_listener import TcpListener, load_network_config
 from support import new_dir
 
 
@@ -178,6 +178,111 @@ class TcpTransportTest(TcpCase):
             self.start()
         self.assertIsNone(self.surface._server)
         self.assertTrue(any("could not start" in m for m in self.surface.logged), self.surface.logged)
+
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class NetworkTransportTest(TcpCase):
+    """The Push 3 setup: network.json beside the script names a fixed port and a key."""
+
+    KEY = "k" * 32
+
+    def setUp(self):
+        super().setUp()
+        self.port = free_port()
+        # 127.0.0.1 in tests: listening on every address makes Windows ask to open the firewall
+        for p in (mock.patch.object(T, "NETWORK", {"port": self.port, "key": self.KEY}),
+                  mock.patch.object(T, "NETWORK_HOST", "127.0.0.1")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def ask_network(self, request):
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=2)
+        self.clients.append(c)
+        c.setblocking(False)
+        c.send(json.dumps(request).encode() + b"\n")
+        buf = b""
+        for _ in range(100):
+            self.surface._pump()
+            try:
+                buf += c.recv(1 << 20)
+            except BlockingIOError:
+                time.sleep(0.005)
+            if b"\n" in buf:
+                break
+        return json.loads(buf.split(b"\n")[0])
+
+    def test_it_listens_on_the_network_address_and_fixed_port_and_writes_no_key_file(self):
+        self.assertEqual(T.__dict__["NETWORK_HOST"], "127.0.0.1")  # patched; the script's own value:
+        self.assertIn('NETWORK_HOST = "0.0.0.0"', open(T.__file__).read())
+        self.start()
+        self.assertEqual((self.surface._listener.host, self.surface._listener.port), ("127.0.0.1", self.port))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "key")))
+
+    def test_a_tcp_peer_is_not_checked_for_a_user(self):
+        # Linux reports uid -1 for a TCP peer; the Push refused every connection that way
+        with mock.patch.object(T, "_peer_uid", lambda sock: 4294967295):
+            self.start()
+            self.assertTrue(self.ask_network({"cmd": "ping", "auth": self.KEY})["ok"])
+
+    def test_only_a_request_with_the_configured_key_runs(self):
+        self.start()
+        self.assertTrue(self.ask_network({"cmd": "ping", "auth": self.KEY})["ok"])
+        self.assertEqual(self.ask_network({"cmd": "ping", "auth": "x" * 32})["error"], "bad-key")
+        self.assertEqual(self.ask_network({"cmd": "ping"})["error"], "bad-key")
+
+    @unittest.skipIf(not hasattr(socket, "SO_REUSEPORT"), "the Push (Linux) shares the port; Windows cannot")
+    def test_two_overlapping_copies_both_start_on_the_fixed_port(self):
+        older = self.start()
+        newer = T.Live13CLI(Live.Song.Song())
+        self.assertIsNotNone(newer._server)
+        older.disconnect()
+        self.surface = newer
+        self.assertTrue(self.ask_network({"cmd": "ping", "auth": self.KEY})["ok"])
+
+    def test_a_restart_with_connections_just_closed_starts_again_on_the_same_port(self):
+        first = self.start()
+        self.ask_network({"cmd": "ping", "auth": self.KEY})
+        first.disconnect()
+        self.surface = T.Live13CLI(Live.Song.Song())
+        self.assertIsNotNone(self.surface._server)
+        self.assertTrue(self.ask_network({"cmd": "ping", "auth": self.KEY})["ok"])
+
+
+class NetworkConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = new_dir()
+        self.addCleanup(TcpCase._rm, self.dir)
+
+    def write(self, cfg):
+        with open(os.path.join(self.dir, "network.json"), "w") as f:
+            json.dump(cfg, f)
+
+    def test_no_file_means_no_network(self):
+        self.assertIsNone(load_network_config(self.dir))
+
+    def test_a_good_file_is_read(self):
+        self.write({"port": 47013, "key": "a" * 64})
+        self.assertEqual(load_network_config(self.dir), {"port": 47013, "key": "a" * 64})
+
+    def test_a_short_key_or_a_bad_port_is_refused(self):
+        for cfg in ({"port": 47013, "key": "short"}, {"port": 80, "key": "a" * 64}, {"port": "47013", "key": "a" * 64}):
+            self.write(cfg)
+            with self.assertRaises(ValueError):
+                load_network_config(self.dir)
+
+    def test_a_broken_file_stops_the_script_with_a_message_and_never_raises_into_live(self):
+        with mock.patch.object(T, "NETWORK_ERROR", ValueError("network.json: key must be text")):
+            surface = T.Live13CLI(Live.Song.Song())
+        self.assertIsNone(surface._server)
+        self.assertTrue(any("network.json" in m for m in surface.logged), surface.logged)
 
 
 if __name__ == "__main__":

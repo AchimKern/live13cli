@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,8 +49,10 @@ func dialLive(sock string, wait time.Duration) (net.Conn, string, error) {
 	return conn, "", nil
 }
 
-// readKeyFile reads the script's key file: "127.0.0.1:PORT\nKEY\n". ok is false for
-// anything else, including a socket or a missing file.
+// readKeyFile reads a key file: "HOST:PORT\nKEY\n". The script on Windows writes one naming
+// 127.0.0.1; `install.sh --push` writes one naming the Push (push.local:47013). The file
+// must be the user's own (an owner check), so whoever could plant another host could already
+// act as the user. ok is false for anything else, including a socket or a missing file.
 func readKeyFile(path string) (addr, auth string, ok bool) {
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1024 {
@@ -63,7 +66,14 @@ func readKeyFile(path string) (addr, auth string, ok bool) {
 		return "", "", false
 	}
 	lines := strings.Fields(string(data))
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], "127.0.0.1:") {
+	if len(lines) != 2 {
+		return "", "", false
+	}
+	host, port, err := net.SplitHostPort(lines[0])
+	if err != nil || host == "" {
+		return "", "", false
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 		return "", "", false
 	}
 	return lines[0], lines[1], true

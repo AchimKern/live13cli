@@ -210,7 +210,7 @@ Functions outside these guards can still destroy work or quit Live: `undo`, `sto
 
 `live13cli` gives a terminal the same control over Live that a control surface has. Treat it that way.
 
-- **Who can connect.** Only your own user. The socket folder is created with mode 0700 and the socket with 0600. The script refuses to start if the folder is a symlink or belongs to another user, and it checks the user id of every connection. Nothing listens on the network.
+- **Who can connect.** Only your own user. The socket folder is created with mode 0700 and the socket with 0600. The script refuses to start if the folder is a symlink or belongs to another user, and it checks the user id of every connection. Nothing listens on the network, unless you set up a Push 3 standalone (see [Push 3 standalone](#push-3-standalone)): then the script listens on the Wi-Fi and the key is the only guard.
 - **What a client can do.** Everything the public Live API allows, including deleting tracks, sending MIDI to hardware and answering Live's dialogs. Any program running as you can use the socket while the Control Surface slot is set. Set the slot to None when you do not use it.
 - **What a client cannot do.** Run Python of its own inside Live. Names starting with `_` are refused on every route, functions and methods are never handed out as objects, and `call` refuses plain Python values.
 - **`reload` is off by default.** It re-runs `handlers.py` from the Remote Scripts folder, which any program running as you can rewrite. Enable it for development only, by starting Live with a variable set:
@@ -232,6 +232,16 @@ Live's Python on Windows has no Unix sockets, so there the script listens on a T
 - `restart` closes Live's main window, as clicking its X does (a set with unsaved changes shows the Save dialog, answered as on macOS), then starts the same `.exe` again. `LIVE13CLI_APP` takes the `.exe` path.
 - `errors.log` and `events.log` are written beside the key file.
 - `LIVE13CLI_SOCK` may name a key file instead of a socket.
+
+## Push 3 standalone
+
+The same script runs inside Live on a Push 3 standalone; the command reaches it over the Wi-Fi. Checked on Push software 13.0b32 (Live 13.0.0, Python 3.14.5), from Windows.
+
+1. `./install.sh --push <folder>` writes `<folder>/Live13CLI`: the script and a `network.json` with a port (47013) and a new random key. It also writes this computer's copy, `push-key` beside the key file (`%APPDATA%\live13cli\push-key`; on macOS in `~/Library/Application Support/live13cli/`): the address `push.local:47013` and the same key. Run it again after each change: the key stays, only the files are new. `PUSH_HOST` and `PUSH_PORT` set another address; delete `push-key` for a new key.
+2. Copy `Live13CLI` into the Push's `User Library/Remote Scripts/` (in Live's browser: Places > Push), restart the Push, and pick `Live13CLI` in a Control Surface slot on the Push.
+3. `LIVE13CLI_SOCK=<push-key> live13cli ping`, and every other command.
+
+With a `network.json` beside it, the script listens on every address of the Push on that port, admits only requests with that key, writes no key file, and keeps `errors.log` and `events.log` in a `state` folder beside itself. A Unix socket's user check does not apply (Linux reports no user for a TCP peer). Two copies of the script may hold the port for a moment while Live restarts it (`SO_REUSEPORT`). **The key crosses the Wi-Fi unencrypted:** anyone listening on the same network could copy it and drive Live on the Push. Set the slot to None on a network you do not trust. `log`, `restart` and `check-device` read and start the Live on this computer, not the Push's.
 
 ## Reference
 
@@ -265,7 +275,8 @@ Warnings that Python raises during a command (Live's deprecation notices) are pr
 
 | Variable | Read by | Does |
 |---|---|---|
-| `LIVE13CLI_SOCK` | command and script | Another socket path. The script still requires a folder you own, and sets it to 0700 |
+| `LIVE13CLI_SOCK` | command and script | Another socket path. The script still requires a folder you own, and sets it to 0700. For the command also a key file (`push-key` for a Push) |
+| `PUSH_HOST`, `PUSH_PORT` | `install.sh --push` | The Push's address in a new `push-key` (default `push.local:47013`) |
 | `LIVE13CLI_LOG` | command | Another `Log.txt` for `log` and `check-device` |
 | `LIVE13CLI_DEV` | script, at Live's start | `1` enables `reload` |
 | `LIVE13CLI_APP` | command | The Live `.app` that `restart` starts when Live is not running |

@@ -9,7 +9,9 @@
 # threaded server take about 600 ms per request (measured 2026-11-24).
 #
 # On Windows, where Live's Python has no Unix sockets, the same server listens on a
-# TCP port on this computer only, guarded by a key file (tcp_listener.py).
+# TCP port on this computer only, guarded by a key file (tcp_listener.py). With a
+# network.json beside the script (Push 3 standalone, made by `install.sh --push`) it
+# listens on the network on a fixed port, guarded by the key in that file.
 #
 # Command handling lives in handlers.py (handlers.run), so `live13cli reload`
 # swaps all of it without restarting Live. Only this transport needs a restart.
@@ -29,10 +31,20 @@ import Live
 from _Framework.ControlSurface import ControlSurface
 
 from . import handlers
-from .tcp_listener import TcpListener
+from .tcp_listener import TcpListener, load_network_config
 
-USE_TCP = sys.platform == "win32"  # Live's Python on Windows has no Unix sockets
-if USE_TCP:
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+try:
+    NETWORK = load_network_config(SCRIPT_DIR)  # {"port", "key"} or None
+    NETWORK_ERROR = None
+except (OSError, ValueError) as e:  # reported at start, never raised into Live
+    NETWORK, NETWORK_ERROR = None, e
+NETWORK_HOST = "0.0.0.0"  # the network setup listens on every address of the Push
+USE_TCP = sys.platform == "win32" or NETWORK is not None  # Live's Python on Windows has no Unix sockets
+if NETWORK is not None:
+    SOCK_PATH = None
+    SOCK_DIR = os.path.join(SCRIPT_DIR, "state")  # events.log and errors.log, beside the script
+elif USE_TCP:
     SOCK_PATH = None
     SOCK_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "live13cli")
 else:
@@ -137,13 +149,20 @@ class Live13CLI(ControlSurface):
             self._start_server()
             self._start_timer()
             self._note("start", "instance %x pump=%s hash=%s" % (id(self), self.lcli_pump, self.lcli_loaded_hash))
-            where = "127.0.0.1:%d" % self._listener.port if self._listener else SOCK_PATH
+            where = "%s:%d" % (self._listener.host, self._listener.port) if self._listener else SOCK_PATH
             self.log_message("Live13CLI listening on %s" % where)
         except Exception as e:  # report once, never raise into Live
             self._note_error("start", e)
             self.log_message("Live13CLI could not start: %s" % (e,))
 
     def _start_server(self):
+        if NETWORK_ERROR is not None:
+            raise RuntimeError("refusing to start: %s" % NETWORK_ERROR)
+        if NETWORK is not None:
+            self._listener = TcpListener(SOCK_DIR, host=NETWORK_HOST, port=NETWORK["port"], key=NETWORK["key"])
+            self._server = self._listener.open()
+            self._dir_ok = True
+            return
         if USE_TCP:
             self._listener = TcpListener(SOCK_DIR)
             self._server = self._listener.open()
@@ -270,6 +289,19 @@ class Live13CLI(ControlSurface):
             del buf[:pos]
             self._flush(c)
 
+    def _same_user(self, sock):
+        """A Unix socket's peer is this user. Only for the Unix socket: over TCP Linux reports
+        no user (uid -1), which refused every connection on the Push."""
+        try:
+            uid = _peer_uid(sock)
+        except OSError as e:
+            self._note("peer", "refused a connection: cannot read its credentials (%s)" % (e,))
+            return False
+        if uid is not None and uid != os.getuid():
+            self._note("peer", "refused a connection from uid %d" % uid)
+            return False
+        return True
+
     def _accept_waiting(self):
         while True:  # accept everything waiting
             try:
@@ -279,14 +311,7 @@ class Live13CLI(ControlSurface):
             except OSError:
                 break
             sock.setblocking(False)
-            try:
-                uid = _peer_uid(sock)
-            except OSError as e:
-                self._note("peer", "refused a connection: cannot read its credentials (%s)" % (e,))
-                sock.close()
-                continue
-            if uid is not None and uid != os.getuid():
-                self._note("peer", "refused a connection from uid %d" % uid)
+            if self._listener is None and not self._same_user(sock):  # TCP: the key checks each request
                 sock.close()
                 continue
             if len(self._conns) >= MAX_CONNS:
