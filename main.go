@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -23,14 +21,6 @@ const (
 	exitUsage     = 2
 	exitLive      = 3
 )
-
-func sockPath() string {
-	if p := os.Getenv("LIVE13CLI_SOCK"); p != "" {
-		return p
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "Application Support", "live13cli", "live.sock")
-}
 
 // notSentError: the request never left the CLI. permanent marks a path that is not our
 // socket (not a socket, or another user's), which no amount of waiting fixes.
@@ -60,25 +50,25 @@ func checkSockOwner(sock string) error {
 	if fi.Mode()&os.ModeSocket == 0 {
 		return &notSentError{err: fmt.Errorf("%s is not a socket; refusing to connect", sock), permanent: true}
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
-		return &notSentError{err: fmt.Errorf("%s is owned by uid %d, not by you (uid %d); refusing to connect", sock, st.Uid, os.Getuid()), permanent: true}
+	if uid, ok := fileOwner(fi); ok && uid != os.Getuid() {
+		return &notSentError{err: fmt.Errorf("%s is owned by uid %d, not by you (uid %d); refusing to connect", sock, uid, os.Getuid()), permanent: true}
 	}
 	return nil
 }
 
 func send(sock string, req map[string]any) (map[string]any, error) {
-	if err := checkSockOwner(sock); err != nil {
+	if _, err := json.Marshal(req); err != nil {
+		return nil, &notSentError{err: fmt.Errorf("cannot encode the request: %w", err), permanent: true}
+	}
+	conn, auth, err := dialLive(sock, 2*time.Second)
+	if err != nil {
 		return nil, err
 	}
-	line, err := json.Marshal(req)
+	defer conn.Close()
+	line, err := encodeRequest(req, auth)
 	if err != nil {
 		return nil, &notSentError{err: fmt.Errorf("cannot encode the request: %w", err), permanent: true}
 	}
-	conn, err := net.DialTimeout("unix", sock, 2*time.Second)
-	if err != nil {
-		return nil, &notSentError{err: fmt.Errorf("no Live13CLI socket at %s (is Live running with the Live13CLI control surface selected?): %w", sock, err)}
-	}
-	defer conn.Close()
 	wait := 10.0
 	if t, ok := req["timeout"].(float64); ok {
 		wait = t

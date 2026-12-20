@@ -10,8 +10,10 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.environ.get("LIVE13CLI_SRC") or os.path.dirname(HERE)
 
-# Unix socket paths are limited to about 104 bytes: keep them short, in /tmp.
-SCRATCH = tempfile.mkdtemp(prefix="l13.", dir="/tmp")
+# Unix socket paths are limited to about 104 bytes: keep them short, in /tmp
+# (Windows has no /tmp and no Unix sockets: its own temp folder).
+TMP = "/tmp" if os.path.isdir("/tmp") else None
+SCRATCH = tempfile.mkdtemp(prefix="l13.", dir=TMP)
 atexit.register(shutil.rmtree, SCRATCH, True)
 os.environ["LIVE13CLI_SOCK"] = os.path.join(SCRATCH, "live.sock")
 os.environ.pop("LIVE13CLI_DEV", None)
@@ -25,7 +27,7 @@ from Live13CLI import handlers  # noqa: E402
 
 
 def new_dir():
-    return tempfile.mkdtemp(prefix="l13.", dir="/tmp")
+    return tempfile.mkdtemp(prefix="l13.", dir=TMP)
 
 
 class FakeSurface(object):

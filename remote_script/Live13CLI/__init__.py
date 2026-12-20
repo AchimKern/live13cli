@@ -8,6 +8,9 @@
 # No threads: Live gives Python threads only short windows, which made a
 # threaded server take about 600 ms per request (measured 2026-11-24).
 #
+# On Windows, where Live's Python has no Unix sockets, the same server listens on a
+# TCP port on this computer only, guarded by a key file (tcp_listener.py).
+#
 # Command handling lives in handlers.py (handlers.run), so `live13cli reload`
 # swaps all of it without restarting Live. Only this transport needs a restart.
 from __future__ import absolute_import
@@ -26,13 +29,19 @@ import Live
 from _Framework.ControlSurface import ControlSurface
 
 from . import handlers
+from .tcp_listener import TcpListener
 
-SOCK_PATH = os.environ.get("LIVE13CLI_SOCK") or os.path.expanduser(
-    "~/Library/Application Support/live13cli/live.sock")
-SOCK_DIR = os.path.dirname(SOCK_PATH)
+USE_TCP = sys.platform == "win32"  # Live's Python on Windows has no Unix sockets
+if USE_TCP:
+    SOCK_PATH = None
+    SOCK_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "live13cli")
+else:
+    SOCK_PATH = os.environ.get("LIVE13CLI_SOCK") or os.path.expanduser(
+        "~/Library/Application Support/live13cli/live.sock")
+    SOCK_DIR = os.path.dirname(SOCK_PATH)
 PUMP_MS = 10
 TICK_BUDGET_S = 0.02  # stop starting new requests after this much work in one pump
-SCRIPT_FILES = ("__init__.py", "handlers.py")
+SCRIPT_FILES = ("__init__.py", "handlers.py", "tcp_listener.py")
 MAX_LINE = 4 * 1024 * 1024
 SEND_BUFFER = 4 * 1024 * 1024
 MAX_CONNS = 16               # the 17th connection is accepted, answered "busy" and closed at once
@@ -115,6 +124,7 @@ class Live13CLI(ControlSurface):
     def __init__(self, c_instance):
         ControlSurface.__init__(self, c_instance)
         self._server = None
+        self._listener = None  # TcpListener on Windows; None with the Unix socket
         self._sock_ino = None
         self._dir_ok = False
         self._conns = []
@@ -127,12 +137,18 @@ class Live13CLI(ControlSurface):
             self._start_server()
             self._start_timer()
             self._note("start", "instance %x pump=%s hash=%s" % (id(self), self.lcli_pump, self.lcli_loaded_hash))
-            self.log_message("Live13CLI listening on %s" % SOCK_PATH)
+            where = "127.0.0.1:%d" % self._listener.port if self._listener else SOCK_PATH
+            self.log_message("Live13CLI listening on %s" % where)
         except Exception as e:  # report once, never raise into Live
             self._note_error("start", e)
             self.log_message("Live13CLI could not start: %s" % (e,))
 
     def _start_server(self):
+        if USE_TCP:
+            self._listener = TcpListener(SOCK_DIR)
+            self._server = self._listener.open()
+            self._dir_ok = True
+            return
         try:
             st = os.lstat(SOCK_DIR)
         except FileNotFoundError:
@@ -180,7 +196,8 @@ class Live13CLI(ControlSurface):
         # O_NOFOLLOW: a symlink planted in place of the log is refused, not followed
         fd = os.open(os.path.join(SOCK_DIR, name), LOG_FLAGS, 0o600)
         try:
-            os.fchmod(fd, 0o600)  # a log made by an older version was 0644
+            if hasattr(os, "fchmod"):  # not on Windows, where the user's own folder guards it
+                os.fchmod(fd, 0o600)  # a log made by an older version was 0644
             os.write(fd, text.encode("utf-8", "replace"))
         finally:
             os.close(fd)
@@ -379,6 +396,8 @@ class Live13CLI(ControlSurface):
             return {"ok": False, "error": "bad-json", "message": str(e)}
         if not isinstance(request, dict):
             return {"ok": False, "error": "bad-json", "message": "a request must be a JSON object"}
+        if self._listener is not None and not self._listener.authorize(request):
+            return {"ok": False, "error": "bad-key", "message": "the request does not carry this Live's key; nothing ran"}
         self.lcli_conn = conn
         try:
             return self._run(request)
@@ -431,6 +450,8 @@ class Live13CLI(ControlSurface):
         except Exception:
             pass
         self._server = None
+        if self._listener is not None:
+            self._listener.close()
         try:
             # Only remove the socket file this instance created.
             st = os.lstat(SOCK_PATH) if self._sock_ino is not None else None

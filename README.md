@@ -1,6 +1,6 @@
 # live13cli
 
-Drive a running Ableton Live 13 set from the terminal: read and write properties, call functions, watch for changes, browse and load devices, and check a device against Live's log. Built for coding agents and scripts; every reply is JSON. macOS.
+Drive a running Ableton Live 13 set from the terminal: read and write properties, call functions, watch for changes, browse and load devices, and check a device against Live's log. Built for coding agents and scripts; every reply is JSON. macOS, and Windows (see [Windows](#windows)).
 
 `live13cli` is not made, endorsed or supported by Ableton. It uses the Remote Script interface, which Ableton does not document and may change in any Live update.
 
@@ -14,6 +14,7 @@ Drive a running Ableton Live 13 set from the terminal: read and write properties
 - [Checking a device: check-device](#checking-a-device-check-device)
 - [Safety](#safety)
 - [Security](#security)
+- [Windows](#windows)
 - [Reference](#reference)
 - [Tests](#tests)
 
@@ -222,6 +223,16 @@ Functions outside these guards can still destroy work or quit Live: `undo`, `sto
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
+## Windows
+
+Live's Python on Windows has no Unix sockets, so there the script listens on a TCP port on this computer only, `127.0.0.1:9874`. A port there is open to every program and every user of the computer, so the script also writes a key file, `%APPDATA%\live13cli\key` (the address, then a new random key at each start). The command reads it and sends the key with each request; a request without it gets `bad-key` and nothing runs. `%APPDATA%` belongs to your Windows user, so the key file plays the part of the socket's "same user" check. The script removes the file when Live stops it.
+
+- Install from Git Bash: `go build -o live13cli.exe .`, then `./install.sh`, which copies the script into `Documents/Ableton/User Library/Remote Scripts/Live13CLI/`. Then pick `Live13CLI` in a Control Surface slot as above.
+- `log` and `check-device` read `%APPDATA%\Ableton\Live <version>\Preferences\Log.txt`.
+- `restart` works on macOS only: quit Live and start it again yourself.
+- `errors.log` and `events.log` are written beside the key file.
+- `LIVE13CLI_SOCK` may name a key file instead of a socket.
+
 ## Reference
 
 ### Dialogs
@@ -284,6 +295,8 @@ Start Live with `LIVE13CLI_DEV=1`, edit `remote_script/Live13CLI/handlers.py`, t
 go test -race ./...
 python3 -m unittest discover -s remote_script/tests
 ```
+
+On Windows the Unix socket tests are skipped (`test_tcp_transport.py` covers the TCP route there), and so are the two `check-device` tests that press Ctrl-C on their own process.
 
 The Go tests cover the command line, exit codes, retry rules and `check-device` against a fake socket. The Python tests run the Remote Script against a stand-in for Live's modules: the delete guard, refused functions, connection and buffer limits, socket permissions and the peer check. No test starts Live; changes to the script also need a manual check in Live, listed in [CONTRIBUTING.md](CONTRIBUTING.md).
 

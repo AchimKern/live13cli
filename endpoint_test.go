@@ -1,0 +1,93 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// tcpLive is the Windows script in miniature: a TCP listener on 127.0.0.1 and a key
+// file naming it. Each request it gets is passed to seen; it answers ping.
+func tcpLive(t *testing.T, key string, seen func(map[string]any)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(conn).ReadBytes('\n')
+			var req map[string]any
+			json.Unmarshal(line, &req)
+			seen(req)
+			if req["auth"] != key {
+				conn.Write([]byte(`{"ok":false,"error":"bad-key","message":"no"}` + "\n"))
+			} else {
+				conn.Write([]byte(`{"ok":true,"result":{"live":"13"}}` + "\n"))
+			}
+			conn.Close()
+		}
+	}()
+	path := filepath.Join(t.TempDir(), "key")
+	os.WriteFile(path, []byte(fmt.Sprintf("%s\n%s\n", ln.Addr().String(), key)), 0o600)
+	return path
+}
+
+func TestAKeyFileConnectsOverTCPAndSendsTheKey(t *testing.T) {
+	var got []map[string]any
+	t.Setenv("LIVE13CLI_SOCK", tcpLive(t, "k3y", func(r map[string]any) { got = append(got, r) }))
+	var out, errb bytes.Buffer
+	if code := run([]string{"set", "live_set", "--prop", "tempo", "--value", "120", "--key", "idem"}, &out, &errb); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	if len(got) != 1 || got[0]["auth"] != "k3y" || got[0]["key"] != "idem" {
+		t.Errorf("request %v: want auth k3y beside the idempotency key", got)
+	}
+}
+
+func TestAWrongKeyIsReportedAsLiveRefusing(t *testing.T) {
+	path := tcpLive(t, "right", func(map[string]any) {})
+	os.WriteFile(path, []byte(strings.Replace(string(must(os.ReadFile(path))), "right", "wrong", 1)), 0o600)
+	t.Setenv("LIVE13CLI_SOCK", path)
+	var out, errb bytes.Buffer
+	if code := run([]string{"ping"}, &out, &errb); code != exitLive || !strings.Contains(out.String(), "bad-key") {
+		t.Errorf("exit %d, stdout %q", code, out.String())
+	}
+}
+
+func TestReadKeyFileAcceptsOnlyTheScriptsFormat(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"other host": "10.0.0.2:9874\nk\n",
+		"no key":     "127.0.0.1:9874\n",
+		"extra":      "127.0.0.1:9874\nk\nmore\n",
+		"plain":      "x",
+	} {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_"))
+		os.WriteFile(p, []byte(body), 0o600)
+		if _, _, ok := readKeyFile(p); ok {
+			t.Errorf("%s: read as a key file", name)
+		}
+	}
+	if _, _, ok := readKeyFile(filepath.Join(dir, "missing")); ok {
+		t.Errorf("a missing file was read as a key file")
+	}
+}
+
+func must(b []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return b
+}

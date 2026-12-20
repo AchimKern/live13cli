@@ -1,0 +1,80 @@
+package main
+
+// The connection to the Live13CLI script. On macOS it is a Unix socket. On Windows,
+// where Live's Python has no Unix sockets, the script listens on a TCP port on
+// 127.0.0.1 and writes a key file: its first line is the address, its second the key
+// every request must carry in "auth" (see remote_script/Live13CLI/tcp_listener.py).
+// sockPath names the socket or the key file; a regular file there is read as a key file.
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+func sockPath() string {
+	if p := os.Getenv("LIVE13CLI_SOCK"); p != "" {
+		return p
+	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("APPDATA"), "live13cli", "key")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "Application Support", "live13cli", "live.sock")
+}
+
+// dialLive connects to the script at sock and returns the key requests must carry
+// ("" for a Unix socket, which checks the user itself).
+func dialLive(sock string, wait time.Duration) (net.Conn, string, error) {
+	if addr, auth, ok := readKeyFile(sock); ok {
+		conn, err := net.DialTimeout("tcp", addr, wait)
+		if err != nil {
+			return nil, "", &notSentError{err: fmt.Errorf("no Live13CLI script at %s, named in %s (is Live running with the Live13CLI control surface selected?): %w", addr, sock, err)}
+		}
+		return conn, auth, nil
+	}
+	if err := checkSockOwner(sock); err != nil {
+		return nil, "", err
+	}
+	conn, err := net.DialTimeout("unix", sock, wait)
+	if err != nil {
+		return nil, "", &notSentError{err: fmt.Errorf("no Live13CLI socket at %s (is Live running with the Live13CLI control surface selected?): %w", sock, err)}
+	}
+	return conn, "", nil
+}
+
+// readKeyFile reads the script's key file: "127.0.0.1:PORT\nKEY\n". ok is false for
+// anything else, including a socket or a missing file.
+func readKeyFile(path string) (addr, auth string, ok bool) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1024 {
+		return "", "", false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", false
+	}
+	lines := strings.Fields(string(data))
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "127.0.0.1:") {
+		return "", "", false
+	}
+	return lines[0], lines[1], true
+}
+
+// encodeRequest is one request line, with the key added when the connection needs one.
+func encodeRequest(req map[string]any, auth string) ([]byte, error) {
+	if auth == "" {
+		return json.Marshal(req)
+	}
+	withAuth := make(map[string]any, len(req)+1)
+	for k, v := range req {
+		withAuth[k] = v
+	}
+	withAuth["auth"] = auth
+	return json.Marshal(withAuth)
+}

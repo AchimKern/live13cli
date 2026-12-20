@@ -7,21 +7,33 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"time"
 )
 
-// Live writes ~/Library/Preferences/Ableton/Live <version>/Log.txt. The newest
-// one (by modification time) is the running Live's; LIVE13CLI_LOG overrides it.
+// liveLogGlob is where Live writes its Log.txt, one folder per version: on macOS
+// ~/Library/Preferences/Ableton/Live <version>/Log.txt, on Windows
+// %APPDATA%\Ableton\Live <version>\Preferences\Log.txt.
+func liveLogGlob() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("APPDATA"), "Ableton", "Live *", "Preferences", "Log.txt")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "Preferences", "Ableton", "Live *", "Log.txt")
+}
+
+// The newest Log.txt (by modification time) is the running Live's; LIVE13CLI_LOG
+// overrides it.
 func liveLogPath() (string, error) {
 	if p := os.Getenv("LIVE13CLI_LOG"); p != "" {
 		return p, nil
 	}
-	home, _ := os.UserHomeDir()
-	matches, _ := filepath.Glob(filepath.Join(home, "Library", "Preferences", "Ableton", "Live *", "Log.txt"))
+	pattern := liveLogGlob()
+	matches, _ := filepath.Glob(pattern)
 	if len(matches) == 0 {
-		return "", fmt.Errorf("no Live Log.txt under ~/Library/Preferences/Ableton")
+		return "", fmt.Errorf("no Live Log.txt at %s", pattern)
 	}
 	// Stat each once: a log that vanishes or cannot be read is skipped, and the sort
 	// compares fixed times even while Live writes to its log.
@@ -36,7 +48,7 @@ func liveLogPath() (string, error) {
 		}
 	}
 	if len(logs) == 0 {
-		return "", fmt.Errorf("no readable Live Log.txt under ~/Library/Preferences/Ableton")
+		return "", fmt.Errorf("no readable Live Log.txt at %s", pattern)
 	}
 	sort.SliceStable(logs, func(i, j int) bool { return logs[i].mod.After(logs[j].mod) })
 	return logs[0].path, nil

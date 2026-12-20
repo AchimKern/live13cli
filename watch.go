@@ -214,8 +214,7 @@ func runWatch(o *watchOpts, stdout, stderr io.Writer) int {
 			return true
 		}
 	}
-	line, err := json.Marshal(o.req)
-	if err != nil {
+	if _, err := json.Marshal(o.req); err != nil {
 		fmt.Fprintln(stderr, "live13cli: cannot encode the request:", err)
 		return exitUsage
 	}
@@ -224,15 +223,11 @@ func runWatch(o *watchOpts, stdout, stderr io.Writer) int {
 	first := true
 	subscribed := false // a subscription was confirmed: a later one is a resubscribe
 	for {
-		var conn net.Conn
-		err := checkSockOwner(sock)
-		if err == nil {
-			dialWait := 2 * time.Second
-			if !deadline.IsZero() {
-				dialWait = max(min(dialWait, time.Until(deadline)), time.Millisecond)
-			}
-			conn, err = net.DialTimeout("unix", sock, dialWait)
+		dialWait := 2 * time.Second
+		if !deadline.IsZero() {
+			dialWait = max(min(dialWait, time.Until(deadline)), time.Millisecond)
 		}
+		conn, auth, err := dialLive(sock, dialWait)
 		if err != nil {
 			if first {
 				fmt.Fprintf(stderr, "no Live13CLI socket at %s: %v\n", sock, err)
@@ -254,6 +249,7 @@ func runWatch(o *watchOpts, stdout, stderr io.Writer) int {
 		}
 		current = conn
 		mu.Unlock()
+		line, _ := encodeRequest(o.req, auth) // o.req encoded above; the key is a string
 		conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_, werr := conn.Write(append(line, '\n'))
 		conn.SetWriteDeadline(time.Time{})

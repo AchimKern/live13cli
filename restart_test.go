@@ -17,11 +17,12 @@ type fakeLiveApp struct {
 
 func (f *fakeLiveApp) install(t *testing.T) {
 	oldApp, oldQuit, oldOpen, oldReq := liveApp, quitLive, openLive, liveRequest
-	oldQ, oldL, oldP := restartQuitWait, restartLaunchWait, restartPoll
+	oldQ, oldL, oldP, oldS := restartQuitWait, restartLaunchWait, restartPoll, restartSupported
 	t.Cleanup(func() {
 		liveApp, quitLive, openLive, liveRequest = oldApp, oldQuit, oldOpen, oldReq
-		restartQuitWait, restartLaunchWait, restartPoll = oldQ, oldL, oldP
+		restartQuitWait, restartLaunchWait, restartPoll, restartSupported = oldQ, oldL, oldP, oldS
 	})
+	restartSupported = true // the fakes stand in for the macOS tools
 	t.Setenv("LIVE13CLI_APP", "")
 	restartQuitWait, restartLaunchWait, restartPoll = 100*time.Millisecond, 100*time.Millisecond, time.Millisecond
 	liveApp = func(want string) string {

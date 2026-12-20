@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -41,6 +42,9 @@ var (
 	restartQuitWait   = 60 * time.Second
 	restartLaunchWait = 120 * time.Second
 	restartPoll       = 500 * time.Millisecond
+	// restartSupported: quitting and starting Live goes through macOS tools (pgrep,
+	// osascript, open).
+	restartSupported = runtime.GOOS == "darwin"
 )
 
 // quitArgs are osascript's arguments to quit app. The path goes in as an argument, never
@@ -70,6 +74,10 @@ func liveResult(req map[string]any) (any, bool) {
 }
 
 func runRestart(argv []string, stdout, stderr io.Writer) int {
+	if !restartSupported {
+		fmt.Fprintln(stderr, "live13cli: restart works on macOS only; quit Live and start it again yourself")
+		return exitUsage
+	}
 	force, discard := false, false
 	for _, a := range argv[1:] {
 		switch a {

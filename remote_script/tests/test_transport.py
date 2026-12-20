@@ -14,6 +14,9 @@ import Live
 import Live13CLI as T
 from support import handlers, new_dir
 
+if T.USE_TCP:  # Windows: no Unix sockets; test_tcp_transport.py covers its transport
+    raise unittest.SkipTest("Unix socket transport")
+
 
 def read_text(path):
     with open(path) as f:

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Added:
+
+- Windows: the Remote Script listens on `127.0.0.1:9874` and admits only requests that carry the key from its key file, `%APPDATA%\live13cli\key`; the command finds Live's log under `%APPDATA%`, and `install.sh` the User Library under `Documents`. `restart` stays macOS only. [`test_tcp_transport.py`]
+
 ## 0.8.0 (2026-12-16)
 
 `check-device` finds Push bank slots that stay empty. The Remote Script changed only its version number: after installing, run `live13cli reload` or restart Live. Tested on the current Live 13 beta with Python 3.14.5. Each item has a test that fails on 0.7.0, named in brackets.

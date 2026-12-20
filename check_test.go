@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -196,6 +195,7 @@ func TestCheckDeviceReportsALeftoverTrack(t *testing.T) {
 
 // Ctrl-C: the main volume comes back and the test track is removed.
 func TestCheckDeviceInterrupt(t *testing.T) {
+	needSelfInterrupt(t)
 	var s scriptedLive
 	gone := false
 	var mu sync.Mutex
@@ -212,7 +212,7 @@ func TestCheckDeviceInterrupt(t *testing.T) {
 		}
 		mu.Unlock()
 		if first {
-			syscall.Kill(os.Getpid(), syscall.SIGINT)
+			interruptSelf()
 			time.Sleep(300 * time.Millisecond) // let the interrupt cleanup run first
 		}
 	}))
@@ -320,7 +320,7 @@ func TestCheckDeviceMidiParametersAndMaxBanks(t *testing.T) {
 				// First attempt (audio track for auto on user Place) fails -> fallback to midi.
 				return `{"ok":true,"result":{"loaded":null,"note":"midi device only"}}`
 			}
-			return `{"ok":true,"result":{"loaded":{"id":20,"name":"Echo","type":"MaxDevice.MaxDevice"},"item_uri":"` + uri + `"}}`
+			return `{"ok":true,"result":{"loaded":{"id":20,"name":"Echo","type":"MaxDevice.MaxDevice"},"item_uri":` + string(must(json.Marshal(uri))) + `}}` // escaped: a Windows path holds backslashes
 		case "get":
 			switch {
 			case a["path"] == "live_set master_track mixer_device volume" && a["prop"] == "value":
@@ -458,6 +458,7 @@ func TestCheckDeviceUnreadableLogFails(t *testing.T) {
 // Phase 2D, B11: Ctrl-C while a track is being created: the cleanup waits for the step,
 // removes that track, runs nothing new afterwards and leaves no goroutine behind.
 func TestCheckDeviceInterruptDuringTrackCreation(t *testing.T) {
+	needSelfInterrupt(t)
 	var s scriptedLive
 	gone := false
 	var mu sync.Mutex
@@ -467,7 +468,7 @@ func TestCheckDeviceInterruptDuringTrackCreation(t *testing.T) {
 	t.Cleanup(func() { exitFn = old })
 	sock := s.start(t, checkDeviceWorld(&s, &gone, func(fn string) {
 		if fn == "create_audio_track" {
-			syscall.Kill(os.Getpid(), syscall.SIGINT)
+			interruptSelf()
 			time.Sleep(200 * time.Millisecond) // the reply comes after the interrupt
 		}
 	}))

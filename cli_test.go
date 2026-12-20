@@ -658,13 +658,17 @@ func seqLive(t *testing.T, handle func(n int, line []byte, c net.Conn)) (sock st
 func TestLiveLogPathSkipsUnreadableLogs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("APPDATA", home)
 	t.Setenv("LIVE13CLI_LOG", "")
-	base := filepath.Join(home, "Library", "Preferences", "Ableton")
-	good := filepath.Join(base, "Live 13.0", "Log.txt")
+	logIn := func(version string) string { // where liveLogGlob looks on this platform
+		return strings.Replace(liveLogGlob(), "Live *", version, 1)
+	}
+	good := logIn("Live 13.0")
 	os.MkdirAll(filepath.Dir(good), 0o700)
 	os.WriteFile(good, []byte("x\n"), 0o600)
-	os.MkdirAll(filepath.Join(base, "Live 12.0"), 0o700)
-	os.Symlink(filepath.Join(home, "gone"), filepath.Join(base, "Live 12.0", "Log.txt")) // dangling: Glob lists it, Stat fails
+	gone := logIn("Live 12.0")
+	os.MkdirAll(filepath.Dir(gone), 0o700)
+	os.Symlink(filepath.Join(home, "gone"), gone) // dangling: Glob lists it, Stat fails (Windows may refuse the link: then it is simply absent)
 	got, err := liveLogPath()
 	if err != nil || got != good {
 		t.Fatalf("liveLogPath() = %q, %v; want %q", got, err, good)
@@ -834,6 +838,7 @@ func TestBatchStdinWithFlagsAndSearchContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer stdin.Close() // Windows cannot remove the temp folder while the file is open
 	stdin.WriteString(`[{"cmd":"ping"}]`)
 	stdin.Seek(0, 0)
 	oldStdin := os.Stdin
