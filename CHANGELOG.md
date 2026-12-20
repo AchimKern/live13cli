@@ -4,7 +4,9 @@
 
 Added:
 
-- Windows: the Remote Script listens on `127.0.0.1` (a free port at each start, named in the key file) and admits only requests that carry the key from its key file, `%APPDATA%\live13cli\key`; the command finds Live's log under `%APPDATA%`, and `install.sh` the User Library under `Documents`. `restart` stays macOS only. [`test_tcp_transport.py`]
+- Windows: the Remote Script listens on `127.0.0.1` (a free port at each start, named in the key file) and admits only requests that carry the key from its key file, `%APPDATA%\live13cli\key`; the command finds Live's log under `%APPDATA%`, and `install.sh` the User Library under `Documents`. [`test_tcp_transport.py`]
+- Windows: `restart` closes Live as its X button does and starts the same `.exe` again; the platform parts of `restart` live in `restart_darwin.go`, `restart_windows.go` and `restart_other.go`. [`TestPowershellPassesThePathOutsideTheScript`]
+- `install.sh --link` links the Remote Scripts folder to the checkout instead of copying, so Live reads the current files; a plain `install.sh` over a link copies nothing.
 
 ## 0.8.0 (2026-12-16)
 

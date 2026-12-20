@@ -4,62 +4,26 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
 
-// Replaced in tests.
+// Replaced in tests. The default ways to find, quit and start Live come from the
+// platform's file: restart_darwin.go, restart_windows.go, restart_other.go.
 var (
-	// liveApp returns the .app path of a running Live ("" when none runs). With want
-	// set (LIVE13CLI_APP), only that app counts: another Live version may be running.
-	liveApp = func(want string) string {
-		out, _ := exec.Command("pgrep", "-fl", `\.app/Contents/MacOS/Live$`).Output()
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if i := strings.Index(line, "/Contents/MacOS/Live"); i > 0 {
-				if j := strings.Index(line, " /"); j >= 0 && j < i {
-					if app := line[j+1 : i]; want == "" || filepath.Clean(app) == filepath.Clean(want) {
-						return app
-					}
-				}
-			}
-		}
-		return ""
-	}
-	quitLive = func(app string) error {
-		return exec.Command("osascript", quitArgs(app)...).Run()
-	}
-	openLive = func(app string) error {
-		out, err := exec.Command("open", "-g", "-a", app).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
+	// liveApp returns the app of a running Live ("" when none runs): its .app on macOS,
+	// its .exe on Windows. With want set (LIVE13CLI_APP), only that app counts:
+	// another Live version may be running.
+	liveApp = platformLiveApp
+	// quitLive asks Live to quit as the player would; a dirty set shows its Save dialog.
+	quitLive          = platformQuitLive
+	openLive          = platformOpenLive
 	liveRequest       = func(req map[string]any) (map[string]any, error) { return send(sockPath(), req) }
 	restartQuitWait   = 60 * time.Second
 	restartLaunchWait = 120 * time.Second
 	restartPoll       = 500 * time.Millisecond
-	// restartSupported: quitting and starting Live goes through macOS tools (pgrep,
-	// osascript, open).
-	restartSupported = runtime.GOOS == "darwin"
+	restartSupported  = platformCanRestart
 )
-
-// quitArgs are osascript's arguments to quit app. The path goes in as an argument, never
-// spliced into the script, so no path can change the script's meaning. ignoring
-// application responses: the quit is answered only after any Save dialog closes.
-func quitArgs(app string) []string {
-	return []string{
-		"-e", "on run argv",
-		"-e", "ignoring application responses",
-		"-e", "tell application (item 1 of argv) to quit",
-		"-e", "end ignoring",
-		"-e", "end run",
-		app,
-	}
-}
 
 // pollTimeout bounds each status request while restart polls Live.
 const pollTimeout = 2.0
@@ -75,7 +39,7 @@ func liveResult(req map[string]any) (any, bool) {
 
 func runRestart(argv []string, stdout, stderr io.Writer) int {
 	if !restartSupported {
-		fmt.Fprintln(stderr, "live13cli: restart works on macOS only; quit Live and start it again yourself")
+		fmt.Fprintln(stderr, "live13cli: restart works on macOS and Windows only; quit Live and start it again yourself")
 		return exitUsage
 	}
 	force, discard := false, false
@@ -96,7 +60,7 @@ func runRestart(argv []string, stdout, stderr io.Writer) int {
 	if want != "" {
 		app = want
 	} else if app == "" {
-		fmt.Fprintln(stderr, "live13cli: Live is not running, so there is no app to start; set LIVE13CLI_APP to its .app path")
+		fmt.Fprintln(stderr, "live13cli: Live is not running, so there is no app to start; set LIVE13CLI_APP to its app (.app on macOS, .exe on Windows)")
 		return exitUsage
 	}
 	start := time.Now()

@@ -46,7 +46,7 @@ go build -o live13cli .
 ./install.sh
 ```
 
-`install.sh` copies the two script files to `~/Music/Ableton/User Library/Remote Scripts/Live13CLI/`. If your User Library is somewhere else, give its folder: `LIVE_USER_LIBRARY="/path/to/User Library" ./install.sh`.
+`install.sh` copies the script files to `~/Music/Ableton/User Library/Remote Scripts/Live13CLI/`. If your User Library is somewhere else, give its folder: `LIVE_USER_LIBRARY="/path/to/User Library" ./install.sh`. While you work on the script, `./install.sh --link` links that folder to your checkout instead (a symlink, or a junction on Windows): Live then reads the current files, and a change needs only a Live restart or `live13cli reload`. Run plain `./install.sh` after a link and it says so and copies nothing.
 
 Then, once:
 
@@ -227,9 +227,9 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Live's Python on Windows has no Unix sockets, so there the script listens on a TCP port on this computer only (`127.0.0.1`, a free port picked at each start). A port there is open to every program and every user of the computer, so the script also writes a key file, `%APPDATA%\live13cli\key` (the address with its port, then a new random key at each start). The command reads it and sends the key with each request; a request without it gets `bad-key`, nothing runs and the connection is closed. `%APPDATA%` belongs to your Windows user, so the key file plays the part of the socket's "same user" check. The script removes the file when Live stops it.
 
-- Install from Git Bash: `go build -o live13cli.exe .`, then `./install.sh`, which copies the script into `Documents/Ableton/User Library/Remote Scripts/Live13CLI/`. Then pick `Live13CLI` in a Control Surface slot as above.
+- Install from Git Bash: `go build -o live13cli.exe .`, then `./install.sh` (or `./install.sh --link`), which puts the script into `Documents/Ableton/User Library/Remote Scripts/Live13CLI/`. Then pick `Live13CLI` in a Control Surface slot as above.
 - `log` and `check-device` read `%APPDATA%\Ableton\Live <version>\Preferences\Log.txt`.
-- `restart` works on macOS only: quit Live and start it again yourself.
+- `restart` closes Live's main window, as clicking its X does (a set with unsaved changes shows the Save dialog, answered as on macOS), then starts the same `.exe` again. `LIVE13CLI_APP` takes the `.exe` path.
 - `errors.log` and `events.log` are written beside the key file.
 - `LIVE13CLI_SOCK` may name a key file instead of a socket.
 
