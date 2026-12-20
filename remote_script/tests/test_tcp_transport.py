@@ -238,14 +238,29 @@ class NetworkTransportTest(TcpCase):
         self.assertEqual(self.ask_network({"cmd": "ping", "auth": "x" * 32})["error"], "bad-key")
         self.assertEqual(self.ask_network({"cmd": "ping"})["error"], "bad-key")
 
-    @unittest.skipIf(not hasattr(socket, "SO_REUSEPORT"), "the Push (Linux) shares the port; Windows cannot")
-    def test_two_overlapping_copies_both_start_on_the_fixed_port(self):
+    def test_a_second_copy_waits_for_the_port_and_takes_it_when_the_first_lets_go(self):
+        # Live may start the next copy before it stops the previous one; never two listeners
         older = self.start()
-        newer = T.Live13CLI(Live.Song.Song())
-        self.assertIsNotNone(newer._server)
-        older.disconnect()
+        with mock.patch.object(T, "PORT_RETRY_S", 0):
+            newer = T.Live13CLI(Live.Song.Song())
+            self.assertIsNone(newer._server, "the port is held: the second copy must not share it")
+            newer._pump()
+            self.assertIsNone(newer._server)
+            older.disconnect()
+            newer._pump()
         self.surface = newer
+        self.assertIsNotNone(newer._server)
         self.assertTrue(self.ask_network({"cmd": "ping", "auth": self.KEY})["ok"])
+
+    def test_a_copy_that_never_gets_the_port_gives_up_with_a_message(self):
+        self.start()
+        with mock.patch.object(T, "PORT_RETRY_S", 0), mock.patch.object(T, "PORT_WAIT_S", 0):
+            second = T.Live13CLI(Live.Song.Song())
+            self.addCleanup(second.disconnect)
+            second._pump()
+        self.assertIsNone(second._server)
+        self.assertIsNone(second._port_wait_until)
+        self.assertTrue(any("picked in two slots" in m for m in second.logged), second.logged)
 
     def test_a_restart_with_connections_just_closed_starts_again_on_the_same_port(self):
         first = self.start()

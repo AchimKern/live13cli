@@ -27,29 +27,34 @@ lib="${LIVE_USER_LIBRARY:-$default_lib}"
 dst="$lib/Remote Scripts/Live13CLI"
 files="__init__.py handlers.py tcp_listener.py"
 
-# linked_here: $dst already shows this checkout's files (a link made by --link). Tested
-# with a probe file, which works for junctions and symlinks alike.
-linked_here() {
-  [ -d "$dst" ] || return 1
+# shows_src <folder>: the folder shows this checkout's files (a link made by --link, a junction or
+# a symlink). Tested with a probe file, which works for both.
+shows_src() {
+  [ -d "$1" ] || return 1
   probe=".install-probe-$$"
   : > "$src/$probe"
   found=1
-  [ -e "$dst/$probe" ] && found=0
+  [ -e "$1/$probe" ] && found=0
   rm -f "$src/$probe"
   return $found
 }
+linked_here() { shows_src "$dst"; }
 
-# remove_copy: delete a copied install, refusing a folder that holds anything else.
-remove_copy() {
-  for f in "$dst"/* "$dst"/.[!.]*; do
+# remove_script_folder <folder>: delete a copy of the script, refusing a link to this checkout
+# (deleting through it would delete the sources) and a folder that holds anything else
+# (__pycache__, *.py, and for a Push copy network.json and the state folder).
+remove_script_folder() {
+  if shows_src "$1"; then echo "refusing: $1 is a link to $src" >&2; exit 1; fi
+  for f in "$1"/* "$1"/.[!.]*; do
     [ -e "$f" ] || continue
     case "$(basename "$f")" in
-      __pycache__|*.py) ;;
-      *) echo "refusing: $dst holds $(basename "$f"), not only the script" >&2; exit 1 ;;
+      __pycache__|*.py|network.json|state) ;;
+      *) echo "refusing: $1 holds $(basename "$f"), not only the script" >&2; exit 1 ;;
     esac
   done
-  rm -rf "$dst"
+  rm -rf "$1"
 }
+remove_copy() { remove_script_folder "$dst"; }
 
 # key_folder: where live13cli looks for its key file on this computer (endpoint.go sockPath).
 key_folder() {
@@ -71,7 +76,11 @@ if [ "${1:-}" = "--push" ]; then
   fi
   port="${address##*:}"
   [ ${#key} -ge 32 ] || { echo "the key in $laptop_key is too short: delete the file and run again" >&2; exit 1; }
-  rm -rf "$out/Live13CLI"
+  # Never into this computer's own Remote Scripts: Live here would listen on the network.
+  if [ -d "$out" ] && [ -d "$lib/Remote Scripts" ] && [ "$(cd "$out" && pwd -P)" = "$(cd "$lib/Remote Scripts" && pwd -P)" ]; then
+    echo "refusing: $out is this computer's Remote Scripts folder; give a folder to copy to the Push from" >&2; exit 1
+  fi
+  [ -e "$out/Live13CLI" ] && remove_script_folder "$out/Live13CLI"
   mkdir -p "$out/Live13CLI"
   for f in $files; do cp "$src/$f" "$out/Live13CLI/"; done
   printf '{"port": %s, "key": "%s"}\n' "$port" "$key" > "$out/Live13CLI/network.json"

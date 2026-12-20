@@ -87,13 +87,11 @@ class TcpListener(object):
 
     @staticmethod
     def _share_port(srv):
-        """Let a fixed port be bound again at once. Live may start the next copy of the script
-        before it stops the previous one, and a restart finds the old connections in TIME_WAIT:
-        SO_REUSEPORT (Linux, macOS) lets both copies listen for that moment; a request the old
-        copy takes then gets "restarting", which the client retries."""
+        """Let a fixed port be bound again while the old connections linger in TIME_WAIT after a
+        restart. Never SO_REUSEPORT: then two copies (Live13CLI picked in two slots, or the
+        previous copy still running) would each get a share of the requests. A copy that finds
+        the port held waits for it instead (Live13CLI._wait_for_port)."""
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if hasattr(socket, "SO_REUSEPORT"):
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
 
     def close(self):
         """Remove the key file, but only while it still holds this listener's key (Live

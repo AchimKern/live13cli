@@ -17,6 +17,7 @@
 # swaps all of it without restarting Live. Only this transport needs a restart.
 from __future__ import absolute_import
 
+import errno
 import hashlib
 import importlib
 import json
@@ -52,6 +53,8 @@ else:
         "~/Library/Application Support/live13cli/live.sock")
     SOCK_DIR = os.path.dirname(SOCK_PATH)
 PUMP_MS = 10
+PORT_WAIT_S = 10.0   # the network setup: how long a copy waits for the previous one to free the port
+PORT_RETRY_S = 0.25
 TICK_BUDGET_S = 0.02  # stop starting new requests after this much work in one pump
 SCRIPT_FILES = ("__init__.py", "handlers.py", "tcp_listener.py")
 MAX_LINE = 4 * 1024 * 1024
@@ -69,6 +72,11 @@ RESTARTING = {"ok": False, "error": "restarting", "message": "Live is restarting
 
 def create_instance(c_instance):
     return Live13CLI(c_instance)
+
+
+def _port_busy(exc):
+    """The bind failed because another socket holds the port (Linux, macOS, Windows)."""
+    return exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) in (10048, 10013)
 
 
 def _peer_uid(sock):
@@ -145,15 +153,48 @@ class Live13CLI(ControlSurface):
         self.lcli_loaded_hash = files_hash()
         self.lcli_reload = os.environ.get("LIVE13CLI_DEV") == "1"  # `reload` runs code from a user-writable folder
         self.lcli_pump = "update_display"
+        self._port_wait_until = None  # set while waiting for the previous copy to free the fixed port
+        self._next_port_try = 0.0
         try:
-            self._start_server()
+            try:
+                self._start_server()
+            except OSError as e:
+                if NETWORK is None or not _port_busy(e):
+                    raise
+                # Live may start this copy before it stops the previous one, which still holds
+                # the fixed port: wait for it in the pump, never share the port.
+                self._port_wait_until = time.monotonic() + PORT_WAIT_S
+                self._note("start", "port %d busy (the previous copy still holds it); waiting" % NETWORK["port"])
             self._start_timer()
-            self._note("start", "instance %x pump=%s hash=%s" % (id(self), self.lcli_pump, self.lcli_loaded_hash))
-            where = "%s:%d" % (self._listener.host, self._listener.port) if self._listener else SOCK_PATH
-            self.log_message("Live13CLI listening on %s" % where)
+            if self._server is not None:
+                self._announce()
         except Exception as e:  # report once, never raise into Live
             self._note_error("start", e)
             self.log_message("Live13CLI could not start: %s" % (e,))
+
+    def _announce(self):
+        self._note("start", "instance %x pump=%s hash=%s" % (id(self), self.lcli_pump, self.lcli_loaded_hash))
+        where = "%s:%d" % (self._listener.host, self._listener.port) if self._listener else SOCK_PATH
+        self.log_message("Live13CLI listening on %s" % where)
+
+    def _wait_for_port(self):
+        """Try the fixed port again, every PORT_RETRY_S, until PORT_WAIT_S has passed."""
+        now = time.monotonic()
+        if self._port_wait_until is None or now < self._next_port_try:
+            return
+        self._next_port_try = now + PORT_RETRY_S
+        try:
+            self._start_server()
+        except OSError as e:
+            if _port_busy(e) and now < self._port_wait_until:
+                return
+            self._port_wait_until = None
+            self._note_error("start", e)
+            self.log_message("Live13CLI could not start: port %d stayed in use (is Live13CLI picked in two slots?): %s"
+                             % (NETWORK["port"], e))
+            return
+        self._port_wait_until = None
+        self._announce()
 
     def _start_server(self):
         if NETWORK_ERROR is not None:
@@ -244,6 +285,10 @@ class Live13CLI(ControlSurface):
     def _pump(self):
         # Never let an exception escape: Live.Base.Timer stops itself on one.
         if self._server is None:
+            try:
+                self._wait_for_port()
+            except Exception as e:
+                self._note_error("port", e)
             return
         try:
             self._poll()
