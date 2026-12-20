@@ -397,6 +397,8 @@ class Live13CLI(ControlSurface):
         if not isinstance(request, dict):
             return {"ok": False, "error": "bad-json", "message": "a request must be a JSON object"}
         if self._listener is not None and not self._listener.authorize(request):
+            if conn is not None:
+                conn.closing = True  # a client without the key keeps no connection slot
             return {"ok": False, "error": "bad-key", "message": "the request does not carry this Live's key; nothing ran"}
         self.lcli_conn = conn
         try:

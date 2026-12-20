@@ -55,6 +55,9 @@ func readKeyFile(path string) (addr, auth string, ok bool) {
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1024 {
 		return "", "", false
 	}
+	if uid, known := fileOwner(fi); known && uid != os.Getuid() {
+		return "", "", false // another user's file: never follow it (checkSockOwner then refuses it)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", false

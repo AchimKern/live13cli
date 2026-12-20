@@ -225,7 +225,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Windows
 
-Live's Python on Windows has no Unix sockets, so there the script listens on a TCP port on this computer only, `127.0.0.1:9874`. A port there is open to every program and every user of the computer, so the script also writes a key file, `%APPDATA%\live13cli\key` (the address, then a new random key at each start). The command reads it and sends the key with each request; a request without it gets `bad-key` and nothing runs. `%APPDATA%` belongs to your Windows user, so the key file plays the part of the socket's "same user" check. The script removes the file when Live stops it.
+Live's Python on Windows has no Unix sockets, so there the script listens on a TCP port on this computer only (`127.0.0.1`, a free port picked at each start). A port there is open to every program and every user of the computer, so the script also writes a key file, `%APPDATA%\live13cli\key` (the address with its port, then a new random key at each start). The command reads it and sends the key with each request; a request without it gets `bad-key`, nothing runs and the connection is closed. `%APPDATA%` belongs to your Windows user, so the key file plays the part of the socket's "same user" check. The script removes the file when Live stops it.
 
 - Install from Git Bash: `go build -o live13cli.exe .`, then `./install.sh`, which copies the script into `Documents/Ableton/User Library/Remote Scripts/Live13CLI/`. Then pick `Live13CLI` in a Control Surface slot as above.
 - `log` and `check-device` read `%APPDATA%\Ableton\Live <version>\Preferences\Log.txt`.

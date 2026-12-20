@@ -6,6 +6,7 @@
 import os
 import secrets
 import socket
+import time
 
 KEY_FILE = "key"
 AUTH_FIELD = "auth"  # the request field that carries the key ("key" is the idempotency key)
@@ -15,10 +16,13 @@ class TcpListener(object):
     """Opens the listening socket, writes the key file, checks each request's key,
     and removes its key file again when closed."""
 
-    def __init__(self, folder, host="127.0.0.1", port=9874):
+    def __init__(self, folder, host="127.0.0.1", port=0):
         self.folder = folder
         self.host = host
-        self.port = port  # 0 picks a free port; open() stores the real one
+        # 0: a free port at each start, named in the key file. A fixed port would fail
+        # while the previous copy of the script still holds it, or while its closed
+        # connections linger in TIME_WAIT (Windows refuses an exclusive bind then).
+        self.port = port
         self._key = None
         self._key_path = os.path.join(folder, KEY_FILE)
 
@@ -31,13 +35,14 @@ class TcpListener(object):
         try:
             srv.bind((self.host, self.port))
             srv.listen(128)
+            srv.setblocking(False)
+            self.port = srv.getsockname()[1]
+            self._key = secrets.token_hex(16)
+            self._write_key("%s:%d\n%s\n" % (self.host, self.port, self._key))
         except OSError:
             srv.close()
+            self._key = None
             raise
-        srv.setblocking(False)
-        self.port = srv.getsockname()[1]
-        self._key = secrets.token_hex(16)
-        self._write_key("%s:%d\n%s\n" % (self.host, self.port, self._key))
         return srv
 
     def authorize(self, request):
@@ -58,8 +63,15 @@ class TcpListener(object):
             pass
         self._key = None
 
-    def _write_key(self, text):
+    def _write_key(self, text, tries=5):
         tmp = self._key_path + ".tmp"
         with open(tmp, "w") as f:
             f.write(text)
-        os.replace(tmp, self._key_path)  # a client never reads a half-written file
+        for attempt in range(tries):  # a client reading the old file blocks the replace on Windows
+            try:
+                os.replace(tmp, self._key_path)  # a client never reads a half-written file
+                return
+            except PermissionError:
+                if attempt == tries - 1:
+                    raise
+                time.sleep(0.01)  # at most 40 ms, once, while the script starts

@@ -24,7 +24,7 @@ class TcpCase(unittest.TestCase):
         for p in (mock.patch.object(T, "USE_TCP", True),
                   mock.patch.object(T, "SOCK_DIR", self.dir),
                   mock.patch.object(T, "SOCK_PATH", None),
-                  mock.patch.object(T, "TcpListener", functools.partial(TcpListener, port=0))):
+                  ):
             p.start()
             self.addCleanup(p.stop)
         self.clients = []
@@ -117,6 +117,57 @@ class TcpTransportTest(TcpCase):
         self.surface._note("test", "hello")
         with open(os.path.join(self.dir, "events.log")) as f:
             self.assertIn("hello", f.read())
+
+    def test_two_overlapping_copies_both_start_and_the_newer_one_is_named(self):
+        # Live may start the next copy of the script before it stops the previous one
+        older = self.start()
+        newer = T.Live13CLI(Live.Song.Song())
+        self.assertIsNotNone(newer._server)
+        self.assertEqual(self.key_file()[1], newer._listener.port)
+        older.disconnect()
+        self.surface = newer  # ask() pumps it; stop() tears it down
+        self.assertTrue(self.ask({"cmd": "ping", "auth": self.key_file()[2]})["ok"])
+
+    def test_a_restart_with_connections_just_closed_starts_again(self):
+        first = self.start()
+        self.ask({"cmd": "ping", "auth": self.key_file()[2]})
+        first.disconnect()  # closes the connection from the script's side (TIME_WAIT)
+        second = T.Live13CLI(Live.Song.Song())
+        self.addCleanup(lambda: second._server is not None and second.disconnect())
+        self.assertIsNotNone(second._server)
+
+    def test_a_refused_request_frees_its_connection_slot(self):
+        self.start()
+        self.ask({"cmd": "ping", "auth": "wrong"})
+        for _ in range(5):
+            self.surface._pump()
+        self.assertEqual(self.surface._conns, [])
+
+    def test_a_key_file_that_cannot_be_written_closes_the_socket(self):
+        listener = TcpListener(self.dir)
+        with mock.patch.object(TcpListener, "_write_key", side_effect=PermissionError("busy")):
+            with self.assertRaises(PermissionError):
+                listener.open()
+        self.assertIsNone(listener._key)
+        probe = socket.socket()
+        self.addCleanup(probe.close)
+        self.assertNotEqual(probe.connect_ex(("127.0.0.1", listener.port)), 0, "the port is still listening")
+
+    def test_the_key_file_replace_is_retried_while_a_reader_holds_it(self):
+        listener = TcpListener(self.dir)
+        real = os.replace
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError("in use")
+            return real(src, dst)
+        with mock.patch.object(os, "replace", flaky):
+            srv = listener.open()
+        self.addCleanup(srv.close)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.key_file()[2], listener._key)
 
     def test_a_port_in_use_is_reported_once_and_never_raised_into_live(self):
         busy = socket.socket()
