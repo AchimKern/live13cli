@@ -71,7 +71,7 @@ func TestAKeyFileNamingAHostConnectsOverIPv4(t *testing.T) {
 func TestAHostThatDoesNotResolveIsAskedForAgainThenReported(t *testing.T) {
 	defer func(n int, p time.Duration) { lookupTries, lookupPause = n, p }(lookupTries, lookupPause)
 	lookupTries, lookupPause = 2, 10*time.Millisecond
-	_, err := dialIPv4("no-such-host.invalid:47013", time.Second)
+	_, err := dialIPv4("no-such-host.invalid:47013", time.Second, "")
 	if err == nil {
 		t.Fatal("dialled a name that does not exist")
 	}
@@ -118,4 +118,47 @@ func must(b []byte, err error) []byte {
 		panic(err)
 	}
 	return b
+}
+
+func TestAHostThatDoesNotResolveIsReachedAtItsRememberedAddress(t *testing.T) {
+	defer func(n int, p time.Duration) { lookupTries, lookupPause = n, p }(lookupTries, lookupPause)
+	lookupTries, lookupPause = 1, time.Millisecond
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	memory := filepath.Join(t.TempDir(), "push-key.address")
+	os.WriteFile(memory, []byte("no-such-host.invalid 127.0.0.1\n"), 0o600)
+	conn, err := dialIPv4("no-such-host.invalid:"+port, time.Second, memory)
+	if err != nil {
+		t.Fatalf("not reached at the remembered address: %v", err)
+	}
+	conn.Close()
+}
+
+func TestTheMemoryIsWrittenWhenTheNameResolvesAndHeldOnlyForItsHost(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	memory := filepath.Join(t.TempDir(), "push-key.address")
+	conn, err := dialIPv4("localhost:"+port, time.Second, memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if got := rememberedAddress(memory, "localhost"); got != "127.0.0.1" {
+		t.Errorf("remembered %q", got)
+	}
+	if got := rememberedAddress(memory, "push.local"); got != "" {
+		t.Errorf("another host's address given: %q", got)
+	}
+	os.WriteFile(memory, []byte("localhost not-an-ip\n"), 0o600)
+	if got := rememberedAddress(memory, "localhost"); got != "" {
+		t.Errorf("a broken memory gave %q", got)
+	}
 }

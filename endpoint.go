@@ -34,7 +34,7 @@ func sockPath() string {
 // ("" for a Unix socket, which checks the user itself).
 func dialLive(sock string, wait time.Duration) (net.Conn, string, error) {
 	if addr, auth, ok := readKeyFile(sock); ok {
-		conn, err := dialIPv4(addr, wait)
+		conn, err := dialIPv4(addr, wait, sock+addressSuffix)
 		if err != nil {
 			return nil, "", &notSentError{err: fmt.Errorf("no Live13CLI script at %s, named in %s (is Live running with the Live13CLI control surface selected?): %w", addr, sock, err)}
 		}
@@ -57,10 +57,15 @@ var (
 	lookupPause = time.Second
 )
 
+// addressSuffix names the file beside a key file that remembers the IPv4 address its host last had.
+const addressSuffix = ".address"
+
 // dialIPv4 connects to addr ("HOST:PORT") over IPv4. A host given by name is looked up for IPv4 only, a few
 // times while it does not resolve: on Windows push.local also names an IPv6 address that sometimes does
-// not answer, so a plain dial could time out although the Push is there.
-func dialIPv4(addr string, wait time.Duration) (net.Conn, error) {
+// not answer, so a plain dial could time out although the Push is there. Each address found is written to
+// memory; when the name does not resolve at all (seen on Windows for minutes, 2026-12-21, while the Push
+// answered on its address), the remembered address is dialled instead.
+func dialIPv4(addr string, wait time.Duration, memory string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -77,10 +82,46 @@ func dialIPv4(addr string, wait time.Duration) (net.Conn, error) {
 		ips, err = net.DefaultResolver.LookupIP(ctx, "ip4", host)
 		cancel()
 		if err == nil && len(ips) > 0 {
+			rememberAddress(memory, host, ips[0].String())
 			return net.DialTimeout("tcp4", net.JoinHostPort(ips[0].String(), port), wait)
 		}
 	}
+	if ip := rememberedAddress(memory, host); ip != "" {
+		return net.DialTimeout("tcp4", net.JoinHostPort(ip, port), wait)
+	}
 	return nil, err
+}
+
+// rememberAddress writes "HOST IP" to the memory file; a failure only loses the memory.
+func rememberAddress(memory, host, ip string) {
+	if memory == "" {
+		return
+	}
+	_ = os.WriteFile(memory, []byte(host+" "+ip+"\n"), 0o600)
+}
+
+// rememberedAddress reads the IPv4 address the memory file holds for host, or "" (no file, another host,
+// another user's file, not an IPv4 address).
+func rememberedAddress(memory, host string) string {
+	fi, err := os.Lstat(memory)
+	if memory == "" || err != nil || !fi.Mode().IsRegular() || fi.Size() > 256 {
+		return ""
+	}
+	if uid, known := fileOwner(fi); known && uid != os.Getuid() {
+		return ""
+	}
+	data, err := os.ReadFile(memory)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Fields(string(data))
+	if len(parts) != 2 || parts[0] != host {
+		return ""
+	}
+	if ip := net.ParseIP(parts[1]); ip == nil || ip.To4() == nil {
+		return ""
+	}
+	return parts[1]
 }
 
 // readKeyFile reads a key file: "HOST:PORT\nKEY\n". The script on Windows writes one naming
