@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // tcpLive is the Windows script in miniature: a TCP listener on 127.0.0.1 and a key
@@ -53,6 +54,26 @@ func TestAKeyFileConnectsOverTCPAndSendsTheKey(t *testing.T) {
 	}
 	if len(got) != 1 || got[0]["auth"] != "k3y" || got[0]["key"] != "idem" {
 		t.Errorf("request %v: want auth k3y beside the idempotency key", got)
+	}
+}
+
+func TestAKeyFileNamingAHostConnectsOverIPv4(t *testing.T) {
+	path := tcpLive(t, "k3y", func(map[string]any) {})
+	data := strings.Replace(string(must(os.ReadFile(path))), "127.0.0.1:", "localhost:", 1)
+	os.WriteFile(path, []byte(data), 0o600)
+	t.Setenv("LIVE13CLI_SOCK", path)
+	var out, errb bytes.Buffer
+	if code := run([]string{"ping"}, &out, &errb); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+}
+
+func TestAHostThatDoesNotResolveIsAskedForAgainThenReported(t *testing.T) {
+	defer func(n int, p time.Duration) { lookupTries, lookupPause = n, p }(lookupTries, lookupPause)
+	lookupTries, lookupPause = 2, 10*time.Millisecond
+	_, err := dialIPv4("no-such-host.invalid:47013", time.Second)
+	if err == nil {
+		t.Fatal("dialled a name that does not exist")
 	}
 }
 

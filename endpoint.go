@@ -7,6 +7,7 @@ package main
 // sockPath names the socket or the key file; a regular file there is read as a key file.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -33,7 +34,7 @@ func sockPath() string {
 // ("" for a Unix socket, which checks the user itself).
 func dialLive(sock string, wait time.Duration) (net.Conn, string, error) {
 	if addr, auth, ok := readKeyFile(sock); ok {
-		conn, err := net.DialTimeout("tcp", addr, wait)
+		conn, err := dialIPv4(addr, wait)
 		if err != nil {
 			return nil, "", &notSentError{err: fmt.Errorf("no Live13CLI script at %s, named in %s (is Live running with the Live13CLI control surface selected?): %w", addr, sock, err)}
 		}
@@ -47,6 +48,39 @@ func dialLive(sock string, wait time.Duration) (net.Conn, string, error) {
 		return nil, "", &notSentError{err: fmt.Errorf("no Live13CLI socket at %s (is Live running with the Live13CLI control surface selected?): %w", sock, err)}
 	}
 	return conn, "", nil
+}
+
+// How often, and how far apart, dialIPv4 looks a name up again. Found on Windows with a Push 3 (2026-12-21):
+// push.local now and then does not resolve for a few seconds.
+var (
+	lookupTries = 4
+	lookupPause = time.Second
+)
+
+// dialIPv4 connects to addr ("HOST:PORT") over IPv4. A host given by name is looked up for IPv4 only, a few
+// times while it does not resolve: on Windows push.local also names an IPv6 address that sometimes does
+// not answer, so a plain dial could time out although the Push is there.
+func dialIPv4(addr string, wait time.Duration) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if net.ParseIP(host) != nil {
+		return net.DialTimeout("tcp", addr, wait)
+	}
+	var ips []net.IP
+	for try := 0; try < lookupTries; try++ {
+		if try > 0 {
+			time.Sleep(lookupPause)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		ips, err = net.DefaultResolver.LookupIP(ctx, "ip4", host)
+		cancel()
+		if err == nil && len(ips) > 0 {
+			return net.DialTimeout("tcp4", net.JoinHostPort(ips[0].String(), port), wait)
+		}
+	}
+	return nil, err
 }
 
 // readKeyFile reads a key file: "HOST:PORT\nKEY\n". The script on Windows writes one naming

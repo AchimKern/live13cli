@@ -7,6 +7,7 @@ Added:
 - Windows: the Remote Script listens on `127.0.0.1` (a free port at each start, named in the key file) and admits only requests that carry the key from its key file, `%APPDATA%\live13cli\key`; the command finds Live's log under `%APPDATA%`, and `install.sh` the User Library under `Documents`. [`test_tcp_transport.py`]
 - Windows: `restart` closes Live as its X button does and starts the same `.exe` again; the platform parts of `restart` live in `restart_darwin.go`, `restart_windows.go` and `restart_other.go`. [`TestPowershellPassesThePathOutsideTheScript`]
 - Push 3 standalone: with a `network.json` (port and key) beside it, the Remote Script listens on the network on that port and admits only requests with that key; `install.sh --push <folder>` writes the script folder for the Push and this computer's `push-key`, which the command reads through `LIVE13CLI_SOCK`. A key file may now name any host. [`NetworkTransportTest`, `NetworkConfigTest`, `TestReadKeyFileAcceptsOnlyTheScriptsFormat`]
+- A key file naming a host by name is reached over IPv4: the name is looked up for IPv4 only, up to four times a second apart while it does not resolve (on Windows `push.local` also named an IPv6 address that timed out, and now and then did not resolve for a few seconds). [`TestAKeyFileNamingAHostConnectsOverIPv4`, `TestAHostThatDoesNotResolveIsAskedForAgainThenReported`]
 - `install.sh --link` links the Remote Scripts folder to the checkout instead of copying, so Live reads the current files; a plain `install.sh` over a link copies nothing.
 
 ## 0.8.0 (2026-12-16)
